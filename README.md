@@ -61,7 +61,7 @@ clients use `gpt-bridge mcp --connect`. All share one FIFO queue.
 The queue accepts up to 10 unfinished jobs and runs one at a time. Each agent
 must retain its own returned `job_id` and use `wait` / `job`, not resubmit while
 waiting. Status reports waiting and in-flight counts. Additional tabs do not
-provide separate account quota. See [concurrency evaluation](docs/WORKER-POOL-EVAL.md).
+provide separate account quota.
 The worker and Chrome must remain running. No cloud service is needed.
 Chrome still requires the user to approve adding an unpacked Extension and any
 new permissions. Installing the local connector does not silently install an
