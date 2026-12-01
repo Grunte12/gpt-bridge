@@ -16,7 +16,7 @@ const isContentResult = message => message.type === 'image-timeout' || (message.
      message.imagesBase64.every(value => typeof value === 'string' && value.length > 0) ||
    typeof message.error === 'string' && message.error.length > 0 || message.preflightReady === true));
 
-function contentHarness({label = 'Create image', draft = '', busy = false, user = false, challenge = false, challengeAfterSend = false, newUi = false, inflateWhitespace = false, corruptInsertion = false, conversationTurns = null, conversationTurnsAfterSend = false, conversationBodies = [], assistantRoleNodes = false, assistantImageSources = null, assistantImageSequence = null, variantGalleries = [], outsideAssistantSources = [], imagePositions = {}, userImageSources = [], userPromptDescendants = [], conversationImageSources = null, imageMode = true, loseImageChipOnInsert = false, attachments = false, controls = true, temporaryChat = false, editorAvailable = true, imageViewer = false, viewerDraft = '', viewerCloseWorks = true, onViewerClose = null, editorDelayQueries = 0, hiddenRetainedEditor = false, imageReady = false, promptLinkBadge = false, waitForHumanDelete = false, confirmationResponse = null, onConfirmation = null, resultResponse = null, moreButtonCount = 1, chatActionSizes = [], sendDelayQueries = 0, sendDisabledQueries = 0, hiddenFirstSend = false, changeDuringSend = null, changeAfterSendQueries = 1, uploadInput = true, uploadAccept = 'image/png,image/jpeg,image/webp', uploadMultiple = true, extraUploadInputs = 0, uploadInputSpecs = null, outsideUploadInput = null, formAvailable = true, attachmentCardCount = 0, uploadReadyAfterChecks = 0, uploadNeverReady = false, uploadReorder = false, uploadPartial = false, uploadError = false, uploadOutside = false, uploadMissingRemove = false, uploadMissingThumbnail = false, nativeUploadCards = false, reactClearsInputFiles = false, nativeAttachmentNames = [], nativeForeignOnUpload = '', nativeNoThumbnail = false, nativeAmbiguousContainer = false, nativeUnpairedThumbnail = false, changeDuringUpload = null, uploadRemovedBeforeSend = false, foreignTextAfterRemoveAt = 0, matchingDraftAfterRemoveAt = '', foreignAttachmentAfterRemoveAt = 0, removeProgressAfterClick = false, removeControlUnavailableAfter = Infinity, delayedNativeRemovePolls = 0, foreignTextAfterRemoveWaits = 0, matchingDraftAfterRemoveWaits = '', foreignAttachmentAfterRemoveWaits = 0, pathChangeAfterRemoveWaits = 0, staleListenerMarker = false, visibleHeadingsOutsideRegion = false, decoratedHeadingText = false, headerSurface = '', headerSurfaceCount = 1, stallResponse = null, pageVisibility = undefined, chatPath = '/c/123e4567-e89b-12d3-a456-426614174000'} = {}) {
+function contentHarness({label = 'Create image', draft = '', busy = false, user = false, challenge = false, challengeAfterSend = false, newUi = false, inflateWhitespace = false, corruptInsertion = false, conversationTurns = null, conversationTurnsAfterSend = false, conversationBodies = [], assistantRoleNodes = false, assistantImageSources = null, assistantImageSequence = null, variantGalleries = [], outsideAssistantSources = [], imagePositions = {}, userImageSources = [], userPromptDescendants = [], conversationImageSources = null, imageMode = true, loseImageChipOnInsert = false, attachments = false, controls = true, temporaryChat = false, editorAvailable = true, imageViewer = false, viewerDraft = '', viewerCloseWorks = true, onViewerClose = null, editorDelayQueries = 0, hiddenRetainedEditor = false, imageReady = false, promptLinkBadge = false, waitForHumanDelete = false, confirmationResponse = null, onConfirmation = null, resultResponse = null, moreButtonCount = 1, chatActionSizes = [], sendDelayQueries = 0, sendDisabledQueries = 0, hiddenFirstSend = false, changeDuringSend = null, changeAfterSendQueries = 1, uploadInput = true, uploadAccept = 'image/png,image/jpeg,image/webp', uploadMultiple = true, extraUploadInputs = 0, uploadInputSpecs = null, outsideUploadInput = null, formAvailable = true, attachmentCardCount = 0, uploadReadyAfterChecks = 0, uploadNeverReady = false, uploadReorder = false, uploadPartial = false, uploadError = false, uploadOutside = false, uploadMissingRemove = false, uploadMissingThumbnail = false, nativeUploadCards = false, reactClearsInputFiles = false, nativeAttachmentNames = [], nativeForeignOnUpload = '', nativeNoThumbnail = false, nativeAmbiguousContainer = false, nativeUnpairedThumbnail = false, changeDuringUpload = null, uploadRemovedBeforeSend = false, foreignTextAfterRemoveAt = 0, matchingDraftAfterRemoveAt = '', foreignAttachmentAfterRemoveAt = 0, removeProgressAfterClick = false, removeControlUnavailableAfter = Infinity, delayedNativeRemovePolls = 0, foreignTextAfterRemoveWaits = 0, matchingDraftAfterRemoveWaits = '', foreignAttachmentAfterRemoveWaits = 0, pathChangeAfterRemoveWaits = 0, staleListenerMarker = false, visibleHeadingsOutsideRegion = false, decoratedHeadingText = false, headerSurface = '', headerSurfaceCount = 1, stallResponse = null, busyAfterRemoteMs = 0, pageVisibility = undefined, chatPath = '/c/123e4567-e89b-12d3-a456-426614174000'} = {}) {
   let now = 0;
   let listener;
   const contentListeners = [];
@@ -56,7 +56,7 @@ function contentHarness({label = 'Create image', draft = '', busy = false, user 
     headingPosition(userImageSources.includes(source) ? 'You said:' : 'ChatGPT said:') + 1;
   const toDisplayedImage = source => ({src: source, currentSrc: source, complete: true,
     naturalWidth: 512, naturalHeight: 512, getClientRects: () => [{}], get documentPosition() { return imagePosition(source); },
-    closest: selector => selector === '[data-testid="generated-image-gallery"]' &&
+    closest: selector => selector.split(',').some(part => part.trim() === '[data-testid="generated-image-gallery"]') &&
       outsideAssistantSources.includes(source) ? {} : null}); // only generated images sit in a gallery
   const baseAssistantSources = assistantImageSources === null
     ? (imageReady ? [defaultImageSource] : []) : assistantImageSources;
@@ -116,7 +116,7 @@ function contentHarness({label = 'Create image', draft = '', busy = false, user 
   const composerEvents = [];
   const location = {origin: 'https://chatgpt.com', href: `https://chatgpt.com${temporaryChat ? '/?temporary-chat=true' : chatPath}`, pathname: chatPath};
   const currentConversationTurns = () => conversationTurns ||
-    (conversationTurnsAfterSend && sendClicks > 0 ? ['You said:', 'ChatGPT said:'] : []);
+    (conversationTurnsAfterSend && sendClicks > 0 ? (Array.isArray(conversationTurnsAfterSend) ? conversationTurnsAfterSend : ['You said:', 'ChatGPT said:']) : []);
   const hasConversation = () => user || currentConversationTurns().length > 0;
   const sent = [];
   const resultEvents = new EventEmitter();
@@ -434,10 +434,14 @@ function contentHarness({label = 'Create image', draft = '', busy = false, user 
   class SimDate extends NativeDate { static now() { return now; } }
   const phaseTimes = [];
   let timeoutAt = null;
+  let busyUntil = 0;
   const chrome = {runtime: {
     onMessage: {addListener(fn) { listener = fn; contentListeners.push(fn); }, hasListener(fn) { return contentListeners.includes(fn); }},
     async sendMessage(message) {
-      if (message.type === 'image-phase') { phases.push(message); phaseTimes.push({phase: message.phase, at: now}); }
+      if (message.type === 'image-phase') {
+        phases.push(message); phaseTimes.push({phase: message.phase, at: now});
+        if (message.phase === 'remote_started' && busyAfterRemoteMs > 0) { busyState = true; busyUntil = now + busyAfterRemoteMs; }
+      }
       else {
         sent.push(message);
         if (message.type === 'image-timeout') timeoutAt = now;
@@ -476,7 +480,7 @@ function contentHarness({label = 'Create image', draft = '', busy = false, user 
         if (nativeRemovalWaitPolls >= delayedNativeRemovePolls) finishPendingNativeRemoval();
       }
       if (waitForHumanDelete && ms === 250) { now += ms; setImmediate(fn); }
-      else { now += ms; queueMicrotask(fn); }
+      else { now += ms; if (busyUntil && now >= busyUntil) { busyState = false; busyUntil = 0; } queueMicrotask(fn); }
       return 1;
     }, clearTimeout() {},
     URL, AbortSignal, async fetch(url) { fetchedUrls.push(url); fetchCalls++; return {ok: true, async blob() { return {type: 'image/png', size: 32}; }}; },
@@ -484,7 +488,7 @@ function contentHarness({label = 'Create image', draft = '', busy = false, user 
   };
   if (staleListenerMarker) context.__gptBridgeImageWorkerListener = () => {};
   vm.runInNewContext(contentSource, context, {filename: 'content.js'});
-  return {receive: listener, sent, resultEvents, phases, phaseTimes, get timeoutAt() { return timeoutAt; }, get contentListenerCount() { return contentListeners.length; }, rerunContent() { vm.runInNewContext(contentSource, context, {filename: 'content.js'}); },
+  return {receive: listener, sent, resultEvents, phases, phaseTimes, get now() { return now; }, get timeoutAt() { return timeoutAt; }, get contentListenerCount() { return contentListeners.length; }, rerunContent() { vm.runInNewContext(contentSource, context, {filename: 'content.js'}); },
     get clicks() { return clicks; }, get finalDeleteClicks() { return finalDeleteClicks; }, get sendClicks() { return sendClicks; },
     get sendQueries() { return sendQueries; }, get insertTextCalls() { return insertTextCalls; }, get composerEvents() { return composerEvents; },
     get fetchCalls() { return fetchCalls; }, get fetchedUrls() { return fetchedUrls; }, get fileReaderReads() { return fileReaderReads; },
@@ -496,6 +500,7 @@ function contentHarness({label = 'Create image', draft = '', busy = false, user 
     setEditorAvailable(value) { editorAvailable = value; }, setViewer(value, text = '') { imageViewer = value; viewerEditor.innerText = text; },
     setBusy(value) { busyState = value; }, setChallenge(value) { challengeState = value; },
     setControls(value) { controlsState = value; }, setConversationBodies(value) { conversationBodies = value; },
+    setAssistantImageSequence(value) { assistantImageSequence = value; assistantImageQueries = 0; },
     confirmDelete() { for (const fn of finalDeleteButton.listeners) fn({isTrusted: true}); dialogOpen = false; location.pathname = '/'; },
     trustedClickClosesDialog() { for (const fn of finalDeleteButton.listeners) fn({isTrusted: true}); dialogOpen = false; },
     syntheticDeleteClick() { finalDeleteButton.click({isTrusted: false}); },
@@ -1354,14 +1359,24 @@ test('the fallback skips an earlier turn image when a later assistant heading ha
   assert.equal(result.result_dom.conversation_images, 1);
 });
 
-test('the gallery fallback waits for an assistant heading', () => {
+test('the gallery fallback captures a generated gallery image after "You said:" without an assistant heading', () => {
   const output = 'https://chatgpt.com/gallery-before-heading.png';
   const h = contentHarness({user: true, conversationTurns: ['You said:'], conversationBodies: ['submitted prompt'],
     assistantImageSources: [], outsideAssistantSources: [output], imagePositions: {[output]: 5}});
   let result;
   h.receive({type: 'image-inspect'}, {}, value => { result = value; });
-  assert.equal(result.result_dom.assistant_images, 0);
+  assert.equal(result.result_dom.assistant_images, 1);
   assert.equal(result.result_dom.conversation_images, 1);
+});
+
+test('galleryImagesAfterUserHeading finds generated image in document outside hidden conversation without assistant heading', () => {
+  const output = 'https://chatgpt.com/gallery-outside-hidden-region.png';
+  const h = contentHarness({visibleHeadingsOutsideRegion: true, user: true, conversationTurns: ['You said:'],
+    conversationBodies: ['submitted prompt'], assistantImageSources: [], outsideAssistantSources: [output],
+    imagePositions: {[output]: 5}});
+  let result;
+  h.receive({type: 'image-inspect'}, {}, value => { result = value; });
+  assert.equal(result.result_dom.assistant_images, 1);
 });
 
 test('generation captures an output rendered outside the assistant heading sibling, not the references', async () => {
@@ -2809,6 +2824,30 @@ test('saved-job cleanup accepts exact visible prompt descendants in native wrapp
   assert.equal(changed.clicks, 0);
 });
 
+test('changed image URL preserves the exact prompt chat and prepares a new composer without deleting it', async () => {
+  const h = await primeArchiveTarget();
+  h.setAssistantImageSequence([['https://chatgpt.com/reloaded-image.png']]);
+  const refusal = await requestDelete(h);
+  assert.equal(refusal.error, 'Chat changed after generation; nothing was deleted');
+  const prepared = await new Promise(resolve => h.receive({type: 'image-prepare', afterSavedJobId: 'job-collect',
+    preserveAfterCleanupFailure: true, job: {expected_model: 'Create image'}}, {}, resolve));
+  assert.equal(prepared.fresh, true);
+  assert.equal(h.finalDeleteClicks, 0);
+  assert.equal(h.sent.some(message => message.type === 'image-delete-prompt'), false);
+});
+
+
+test('unverified saved chat is retained and an idle composer can start fresh', async () => {
+  const h = await primeArchiveTarget();
+  h.setConversationBodies(['A different prompt']);
+  const refusal = await requestDelete(h);
+  assert.equal(refusal.error, 'Chat changed after generation; nothing was deleted');
+  const prepared = await new Promise(resolve => h.receive({type: 'image-prepare', afterSavedJobId: 'job-collect',
+    preserveAfterCleanupFailure: true, job: {expected_model: 'Create image'}}, {}, resolve));
+  assert.equal(prepared.fresh, true);
+  assert.equal(h.finalDeleteClicks, 0);
+  assert.equal(h.sendClicks, 0);
+});
 
 test('post-save preparation rechecks the bound chat after waiting for its composer', async () => {
   const h = await primeArchiveTarget();
@@ -3009,6 +3048,20 @@ test('a declined stall recheck keeps the normal timeout path', async () => {
   assert.equal(h.sent.filter(message => message.type === 'image-timeout').length, 1);
 });
 
+test('fast stall recheck triggers 10 s after busy clears without detected image', async () => {
+  const h = contentHarness({conversationTurnsAfterSend: true, assistantImageSources: [],
+    busyAfterRemoteMs: 3000, stallResponse: {ok: true, recheck: true}});
+  await startContent(h, {job_id: 'job-fast-stall', expected_model: 'Create image', prompt: 'draw a cat', generation_timeout_seconds: 600});
+  for (let i = 0; i < 400 && !h.sent.some(m => m.type === 'image-stall'); i++)
+    await new Promise(resolve => setImmediate(resolve));
+  const remoteAt = h.phaseTimes.find(p => p.phase === 'remote_started').at;
+  const idleAt = remoteAt + 3000;
+  const stallAt = h.now;
+  assert.equal(h.sent.filter(m => m.type === 'image-stall').length, 1);
+  assert.ok(stallAt - idleAt >= 10000, `expected >= 10s after idle, got ${stallAt - idleAt}`);
+  assert.ok(stallAt - remoteAt < 45000, `expected < 45s from remote_started, got ${stallAt - remoteAt}`);
+});
+
 test('a recovered visible output carries durable phase receipts and the stall flag', async () => {
   const h = contentHarness({newUi: true, user: true, conversationTurns: ['You said:', 'ChatGPT said:'],
     conversationBodies: [stalledPrompt], assistantImageSources: ['https://chatgpt.com/generated.png']});
@@ -3060,6 +3113,22 @@ test('saved-chat deletion works through the current header menu surface', async 
   assert.equal(h.finalDeleteClicks, 1);
 });
 
+test('a missing saved-chat Delete control retains the chat and permits fresh preparation', async () => {
+  for (const options of [{headerSurface: 'wrapper', headerSurfaceCount: 2}, {headerSurface: 'none'}]) {
+    const h = await primeArchiveTarget({...options, moreButtonCount: 0});
+    const path = h.location.pathname;
+    const result = await requestDelete(h);
+    assert.match(result.error, /Native (chat menu|Delete control) unavailable/);
+    assert.equal(result.safeToPreserve, true);
+    assert.equal(h.location.pathname, path);
+    const prepared = await new Promise(resolve => h.receive({type: 'image-prepare', afterSavedJobId: 'job-collect',
+      preserveAfterCleanupFailure: true, job: {expected_model: 'Create image'}}, {}, resolve));
+    assert.equal(prepared.fresh, true);
+    assert.equal(h.finalDeleteClicks, 0);
+    assert.equal(h.sendClicks, 0);
+  }
+});
+
 test('an ambiguous or dead header surface refuses without deleting anything', async () => {
   for (const [options, pattern] of [[{headerSurface: 'wrapper', headerSurfaceCount: 2}, /Native chat menu unavailable/],
     [{headerSurface: 'none'}, /Native Delete control unavailable/]]) {
@@ -3072,4 +3141,28 @@ test('an ambiguous or dead header surface refuses without deleting anything', as
     assert.equal(h.finalDeleteClicks, 0);
     assert.match(h.location.pathname, /^\/c\//);
   }
+});
+
+test('saved-chat deletion succeeds with 0 assistant headings and refuses when a second assistant turn appears', async () => {
+  const output = 'https://chatgpt.com/generated.png';
+  const prompt = 'Create one image. Return a generated image, not just a description.\n\ndraw a cat';
+  const h = contentHarness({newUi: true, conversationTurnsAfterSend: ['You said:'],
+    conversationBodies: [`Create image ${prompt}`], assistantImageSources: [],
+    outsideAssistantSources: [output], imagePositions: {[output]: 5},
+    confirmationResponse: {confirmed: true}, waitForHumanDelete: true});
+  await startContent(h, {job_id: 'job-collect', expected_model: 'Create image', prompt: 'draw a cat'});
+  await waitForContentResult(h);
+  h.editor.innerText = '';
+  let deleted;
+  h.receive({type: 'image-delete', jobId: 'job-collect', chatPath: h.location.pathname}, {}, value => { deleted = value; });
+  for (let i = 0; i < 40 && deleted === undefined; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(deleted?.deleted, true, JSON.stringify(deleted));
+  assert.equal(h.finalDeleteClicks, 1);
+
+  const turns2 = ['You said:', 'ChatGPT said:'];
+  const h2 = await primeArchiveTarget({conversationTurns: turns2, confirmationResponse: {confirmed: true}});
+  turns2.push('ChatGPT said:');
+  const refused = await requestDelete(h2);
+  assert.match(refused.error, /Chat changed after generation; nothing was deleted/);
+  assert.equal(h2.finalDeleteClicks, 0);
 });

@@ -420,7 +420,7 @@ def test_mcp_exposes_uniform_status_preflight_job_wait_tools_and_requires_true_o
     tools = server._tool_manager.list_tools()
     assert {tool.name for tool in tools} == {
         "status", "generate", "edit", "wait", "confirm_delete", "resolve",
-        "preflight", "job", "batch_start", "batch_status", "enqueue", "run",
+        "preflight", "job", "batch_start", "batch_status", "batch_reconcile", "enqueue", "run",
     }
 
     with pytest.raises(Exception, match="actual owner confirmation"):
@@ -580,3 +580,34 @@ def test_enqueue_client_uses_authenticated_owner_transport(tmp_path):
     assert again["job_id"] == receipt["job_id"]
     assert client.status(receipt["job_id"])["request_id"] == "one-client-request"
     assert len(queue.jobs) == 1
+
+
+def test_batch_reconcile_client_http_and_mcp_use_exact_reservation(tmp_path):
+    import hashlib
+    from chatgpt_api.extension_bridge import create_mcp
+    root = tmp_path / "run"
+    root.mkdir(); (root / "raw").mkdir(); (root / "receipts").mkdir()
+    item = {"scenario_id": "a", "prompt": "one prompt", "prompt_sha256": hashlib.sha256(b"one prompt").hexdigest()}
+    (root / "prompts.json").write_text(json.dumps([item]))
+    (root / "generation_log.tsv").write_text("scenario_id\tstatus\n")
+    queue = ExtensionQueue(tmp_path / "queue", ACCOUNT, batch_allowed_runs=[root])
+    queue.pair(CLIENT_ID, ACCOUNT, "Create image", input_protocol=3, tab_id=7)
+    queue.heartbeat(CLIENT_ID, ACCOUNT, tab_ready=True, tab_id=7)
+    queue.batch_start("reconcile", [item], str(root / "raw"), str(root / "receipts"))
+    record = queue._batch.batches["reconcile"]
+    queue._batch.tick(record)
+    jid = record["progress"][0]["job_id"]
+    raw = b"completed image bytes"
+    image = queue.root / jid / "image.png"; image.write_bytes(raw)
+    h = hashlib.sha256(raw).hexdigest()
+    queue.jobs[jid].update(state="complete", phase="completed", image_path=str(image), sha256=h, cleanup_status="failed")
+    queue._save(queue.jobs[jid]); queue._batch._stop(record, "cleanup failed")
+    payload = {"batch_id": "reconcile", "scenario_id": "a", "job_id": jid, "sha256": h}
+    handler = make_handler(queue, TOKEN, 18767)
+    assert _request(handler, "/agent/batch-reconcile", payload, token="wrong")[0] == 401
+    client = ExtensionClient(TOKEN)
+    client.http = _LocalWorkerTransport(handler)
+    assert client.batch_reconcile(**payload)["state"] == "complete"
+    result = asyncio.run(create_mcp(queue).call_tool("batch_reconcile", payload))
+    assert "complete" in str(result)
+    assert len(queue.jobs) == 1 and (root / "raw" / "a.png").read_bytes() == raw

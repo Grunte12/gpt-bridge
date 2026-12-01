@@ -8,8 +8,8 @@ const {createHash} = require('node:crypto');
 const source = fs.readFileSync(path.resolve(__dirname, '../extensions/chatgpt-image/worker.js'), 'utf8');
 const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../extensions/chatgpt-image/manifest.json'), 'utf8'));
 
-test('0.1.46 manifest grants only the host access needed for local bridge and ChatGPT reinjection', () => {
-  assert.equal(manifest.version, '0.1.46');
+test('0.1.52 manifest grants only the host access needed for local bridge and ChatGPT reinjection', () => {
+  assert.equal(manifest.version, '0.1.52');
   assert.ok(manifest.permissions.includes('scripting'));
   assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1:18767/*', 'https://chatgpt.com/*']);
   for (const permission of ['tabs', 'cookies', 'webRequest', 'debugger'])
@@ -130,6 +130,8 @@ function harness({tabUrl = 'https://chatgpt.com/', tabUrlRedacted = false, tabEx
         }
         if (message.type === 'image-delete') {
           if (deleteError) throw new Error(deleteError);
+          if (['Chat changed after generation; nothing was deleted', 'Native Delete control unavailable. Nothing was submitted.']
+            .includes(deleteResponse?.error)) return deleteResponse;
           const reply = await new Promise(resolve => listener({type: 'image-delete-prompt', jobId: message.jobId},
             {tab: {id}, url: `https://chatgpt.com${message.chatPath}`}, resolve));
           if (!reply?.ok) throw new Error(reply?.error || 'Deletion confirmation was not recorded');
@@ -2663,6 +2665,41 @@ test('failed batch verification never dispatches saved-chat cleanup', async () =
   assert.equal(h.tabMessages.some(call => call.message.type === 'image-prepare'), false);
 });
 
+test('exact pre-delete refusal preserves its chat and prepares once before recording cleanup', async () => {
+  const active = {jobId: 'job-1', tabId: 7,
+    job: {auto_delete_saved_chat: true}, phase: 'result_captured',
+    phaseChatPath: '/c/123e4567-e89b-12d3-a456-426614174000'};
+  const h = harness({active, deleteResponse: {error: 'Chat changed after generation; nothing was deleted'},
+    responses: {result: {state: 'complete', cleanup_status: 'pending'}}});
+  Object.assign(h.storage, {active, config: {token: 'secret', clientId: 'client', tabId: 7, account: 'second'}});
+  const {message, sender} = pairedImageResult();
+  const response = await send(h, message, sender);
+  assert.equal(response.ok, true, response.error);
+  const prepare = h.tabMessages.filter(call => call.message.type === 'image-prepare');
+  assert.equal(prepare.length, 1);
+  assert.equal(prepare[0].message.preserveAfterCleanupFailure, true);
+  const cleanup = h.requests.find(call => call.url.endsWith('/cleanup'));
+  assert.equal(cleanup.body.cleanup_status, 'preserved');
+  assert.equal(cleanup.body.error, 'Chat changed after generation; nothing was deleted');
+  assert.ok(h.storage.lastJob, JSON.stringify({storage: h.storage, requests: h.requests, tabMessages: h.tabMessages}));
+  assert.equal(h.storage.lastJob.cleanup_status, 'preserved');
+});
+
+test('missing Delete is preserved only after the next image composer is ready', async () => {
+  for (const safeToPreserve of [true, false]) {
+    const active = {jobId: 'job-1', tabId: 7, job: {auto_delete_saved_chat: true}, phase: 'result_captured',
+      phaseChatPath: '/c/123e4567-e89b-12d3-a456-426614174000'};
+    const h = harness({active, deleteResponse: {error: 'Native Delete control unavailable. Nothing was submitted.', safeToPreserve},
+      responses: {result: {state: 'complete', cleanup_status: 'pending'}}});
+    Object.assign(h.storage, {active, config: {token: 'secret', clientId: 'client', tabId: 7}});
+    const {message, sender} = pairedImageResult();
+    assert.equal((await send(h, message, sender)).ok, true);
+    assert.equal(h.tabMessages.filter(call => call.message.type === 'image-prepare').length, safeToPreserve ? 1 : 0);
+    assert.equal(h.requests.find(call => call.url.endsWith('/cleanup')).body.cleanup_status,
+      safeToPreserve ? 'preserved' : 'failed');
+  }
+});
+
 // 2026-11-18 one-call workflow: a stall gets one fresh visible look before any timeout is believed.
 const stallChat = '/c/123e4567-e89b-12d3-a456-426614174000';
 const stallJob = {job_id: 'job-1', prompt: 'draw a cat', expected_model: 'Create image', mode: 'create'};
@@ -2800,4 +2837,21 @@ test('a timed-out delete resumed after restart records its receipt and clears th
   assert.equal(h.requests.find(item => item.url.endsWith('/timeout-cleanup')).body.deleted, false);
   assert.equal(h.storage.active, undefined);
   assert.equal(h.storage.lastJob.cleanup_status, 'preserved');
+});
+
+test('clean image-result completion schedules an immediate next-job poll', async () => {
+  const active = {jobId: 'job-1', tabId: 7, phase: 'result_captured',
+    phaseChatPath: '/c/123e4567-e89b-12d3-a456-426614174000',
+    job: {job_id: 'job-1', expected_model: 'Create image', prompt: 'draw a cat', auto_delete_saved_chat: true}};
+  const h = harness({active,
+    responses: {result: {state: 'complete', cleanup_status: 'pending'}, 'cleanup-confirmation': {confirmed: true}},
+    autoDeleteConfirmation: true});
+  Object.assign(h.storage, {active, config: {clientId: 'client-id', token: 'tok', tabId: 7}});
+  const reply = await new Promise(resolve => h.receive(pairedImageResult().message, pairedImageResult().sender, resolve));
+  assert.equal(reply.ok, true);
+  const requestsBefore = h.requests.length;
+  await new Promise(resolve => setTimeout(resolve, 450));
+  const afterUrls = h.requests.slice(requestsBefore).map(item => item.url);
+  assert.ok(afterUrls.some(url => url.endsWith('/heartbeat')), JSON.stringify(afterUrls));
+  assert.ok(afterUrls.some(url => url.endsWith('/next')), JSON.stringify(afterUrls));
 });

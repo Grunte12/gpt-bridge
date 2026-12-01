@@ -153,9 +153,9 @@ async function finishTimeout(config, active, chatPath, reason = "") {
   scheduleSoon();
   return {ok: removed?.deleted === true, state};
 }
-function scheduleSoon() {
+function scheduleSoon(delayMs = 1500) {
   if (soonTimer) return;
-  soonTimer = setTimeout(() => { soonTimer = null; void poll(); }, 3000);
+  soonTimer = setTimeout(() => { soonTimer = null; void poll(); }, delayMs);
   if (typeof soonTimer.unref === "function") soonTimer.unref();
 }
 function heartbeatFields(config, fields) {
@@ -326,10 +326,11 @@ async function connection(state, detail) {
   await chrome.storage.local.set({connection: {state, detail, checkedAt: Date.now()}});
 }
 async function publicStatus() {
-  const {config, connection: status, active, lastJob} = await chrome.storage.local.get(["config", "connection", "active", "lastJob"]);
+  const {config, connection: status, active, lastJob, batch} = await chrome.storage.local.get(["config", "connection", "active", "lastJob", "batch"]);
   return {configured: !!config, account_source: "chrome_login", tabId: config?.tabId,
     connection: status || {state: config ? "checking" : "unpaired"},
-    active: active ? {jobId: active.jobId} : null, lastJob: publicJob(lastJob)};
+    active: active ? {jobId: active.jobId} : null, lastJob: publicJob(lastJob),
+    batch: batch || null};
 }
 function uploadDomDiagnostic(value) {
   const counts = ["file_inputs", "form_file_inputs", "image_inputs", "form_image_inputs",
@@ -478,6 +479,7 @@ async function poll() {
       content_receiver: contentReceiver, receiver_error: receiverError, tab_recovery: tabRecovery, chatgpt_tabs: chatgptTabs,
       upload_dom: uploadDomDiagnostic(ready.upload_dom), result_dom: resultDomDiagnostic(ready.result_dom),
       prompt_dom: promptDomDiagnostic(ready.prompt_dom)}));
+    if (beat && "latest_batch" in beat) await chrome.storage.local.set({batch: beat.latest_batch || null});
     // The bridge asks an outdated worker to reload before timeout cleanup; no browser UI is needed.
     if (!active && beat?.next_action === "reload_extension" && chrome.runtime.reload) { chrome.runtime.reload(); return; }
     if (!active && lastJob?.cleanup_status === "timeout_delete_pending") {
@@ -822,6 +824,21 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       await chrome.alarms.clear("poll");
       return {ok: true};
     }
+    if (message.type === "batch-resume" && managementSender) {
+      const {config} = await chrome.storage.local.get(["config"]);
+      if (!config) throw new Error("ยังไม่ได้เชื่อมแท็บ ChatGPT");
+      const batch = await request(config, "/batch-resume", {client_id: config.clientId, batch_id: message.batchId});
+      await chrome.storage.local.set({batch: batch || null});
+      scheduleSoon(100);
+      return {ok: true, batch};
+    }
+    if (message.type === "batch-stop" && managementSender) {
+      const {config} = await chrome.storage.local.get(["config"]);
+      if (!config) throw new Error("ยังไม่ได้เชื่อมแท็บ ChatGPT");
+      const batch = await request(config, "/batch-stop", {client_id: config.clientId, batch_id: message.batchId});
+      await chrome.storage.local.set({batch: batch || null});
+      return {ok: true, batch};
+    }
     if (message.type === "collect-existing" && managementSender) {
       const {config, active} = await chrome.storage.local.get(["config", "active"]);
       if (!config || !active || message.tabId !== config.tabId || active.tabId !== config.tabId)
@@ -901,6 +918,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         active.phaseChatPath === message.chatPath && /^\/c\/[a-f0-9-]{36}$/.test(message.chatPath || "");
       finishing = true;
       let result;
+      let pollImmediately = false;
       try {
         result = await request(config, "/result", {client_id: config.clientId, job_id: active.jobId,
           ...(message.error ? {error: message.error} : active.job?.preflight_only ? {preflight_ready: true,
@@ -910,15 +928,29 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
               ...(message.stallRecovered === true && active.stallRecheck ? {stall_recovered: true} : {}),
               ...(/^\/c\/[a-f0-9-]{36}$/.test(message.chatPath || "") ? {chat_path: message.chatPath} : {})}),
           ...(message.promptBinding ? {prompt_binding: message.promptBinding} : {})});
+        let preparedAfterPreserve = false;
         if (cleanup && result.state === "complete" && result.cleanup_status === "pending") {
           let removed;
           try {
             removed = await chrome.tabs.sendMessage(config.tabId,
               {type: "image-delete", jobId: active.jobId, chatPath: message.chatPath});
           } catch (_) { removed = {error: "Deletion delivery uncertain; inspect this chat, do not repeat automatically"}; }
+          let cleanupStatus = removed?.deleted === true ? "deleted" : "failed";
+          if (removed?.deleted !== true &&
+              (removed?.safeToPreserve === true || removed?.error === "Chat changed after generation; nothing was deleted")) {
+            try {
+              const prepared = await chrome.tabs.sendMessage(config.tabId, {type: "image-prepare",
+                afterSavedJobId: active.jobId, preserveAfterCleanupFailure: true,
+                job: {expected_model: "Create image"}});
+              if (prepared?.fresh === true && prepared.model === "Create image") {
+                cleanupStatus = "preserved";
+                preparedAfterPreserve = true;
+              }
+            } catch (_) { /* Keep the existing failed-cleanup stop. */ }
+          }
           try {
             result = await request(config, "/cleanup", {client_id: config.clientId, job_id: active.jobId,
-              cleanup_status: removed?.deleted === true ? "deleted" : "failed",
+              cleanup_status: cleanupStatus,
               error: removed?.error || (removed?.deleted === true ? "" : "Deletion was not confirmed")});
           } catch (_) {
             result = {...result, cleanup_status: "pending", cleanup_error: "Cleanup receipt unavailable; inspect and never repeat automatically."};
@@ -926,6 +958,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         }
         let preparationError = "";
         if (!message.error && !active.job?.preflight_only && result.state === "complete" &&
+            !preparedAfterPreserve &&
             !(cleanup && result.cleanup_status === "failed") &&
             ["deleted", "preserved", "failed", "not_requested"].includes(result.cleanup_status)) {
           try {
@@ -946,8 +979,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
             ? "ตรวจอัปโหลดผ่านและนำไฟล์แนบทดสอบออกแล้ว แท็บว่าง ไม่มีการส่งหรือเจนภาพ"
             : "ตรวจอัปโหลดพร้อมแล้ว ยังไม่ส่งและไม่เจนภาพ ดราฟต์ทดสอบยังอยู่ในแท็บเดิม"
           : "รับไฟล์ภาพแล้ว เก็บแชตเดิมไว้ พร้อมรับภาพถัดไป"));
+        pollImmediately = !message.error && !preparationError && result.state === "complete" &&
+          ["deleted", "preserved", "not_requested"].includes(result.cleanup_status);
         return {ok: true};
-      } finally { finishing = false; }
+      } finally {
+        finishing = false;
+        if (pollImmediately) scheduleSoon(300);
+      }
     }
     throw new Error("Unknown extension message");
     } finally {

@@ -11,6 +11,23 @@
     /* Chrome sizes action popups from the document; viewport widths can shrink that loop. */
     html { width:440px; min-width:440px; }
     body { width:100%; max-height:600px; overflow-y:auto; margin:0; padding:18px; background:var(--bg); color:var(--text); font:14px/1.55 system-ui,sans-serif; }
+    html:has(body.tab-mode) { width:auto; min-width:0; }
+    body.tab-mode { max-width:560px; max-height:none; margin:24px auto; border:1px solid var(--line); border-radius:14px; }
+    #batch-console { margin:0 0 18px; padding:14px; border:1px solid var(--line); border-radius:10px; background:var(--hover); }
+    #batch-header { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; }
+    #batch-title { margin:0; font-size:14px; font-weight:650; overflow-wrap:anywhere; }
+    #batch-badge { font-size:12px; font-weight:600; padding:2px 8px; border-radius:999px; border:1px solid var(--line); white-space:nowrap; }
+    #batch-badge[data-state="running"] { color:var(--good); border-color:var(--good); }
+    #batch-badge[data-state="stopped"] { color:var(--warn); border-color:var(--warn); }
+    #batch-badge[data-state="complete"] { color:var(--accent); border-color:var(--accent); }
+    #batch-bar-wrap { height:8px; border-radius:999px; background:var(--line); overflow:hidden; margin:8px 0; }
+    #batch-bar { height:100%; width:0%; background:var(--good); transition:width .2s ease; }
+    #batch-counts { font-size:13px; margin-bottom:6px; }
+    #batch-stop-reason { font-size:12px; color:var(--warn); margin-bottom:10px; overflow-wrap:anywhere; }
+    #batch-actions { display:flex; flex-wrap:wrap; gap:8px; }
+    #batch-resume { flex:1 1 auto; border-color:var(--accent); background:var(--accent); color:var(--bg); }
+    #batch-stop { flex:1 1 auto; }
+    #open-console { font-size:12px; min-height:32px; padding:4px 10px; }
     [hidden] { display:none!important; }
     ::selection { background:var(--accent); color:var(--bg); }
     h1 { margin:0; font-size:16px; font-weight:650; white-space:nowrap; }
@@ -58,13 +75,26 @@
   </style>
 </head>
 <body data-state="checking">
-  <header><h1>GPT Bridge</h1><span id="identity" hidden>ใช้บัญชีใน Chrome</span></header>
+  <header><h1>GPT Bridge</h1><div style="display:flex;align-items:center;gap:8px;"><span id="identity" hidden>ใช้บัญชีใน Chrome</span><button id="open-console" type="button">เปิดแท็บ Console</button></div></header>
   <p id="version">เวอร์ชันที่กำลังรัน: <span id="version-value">ไม่ทราบ</span></p>
   <section id="connection" role="status" aria-live="polite" aria-atomic="true">
     <h2 id="connection-title">กำลังตรวจการเชื่อมต่อ</h2>
     <p id="connection-detail">รอสักครู่</p>
     <p id="next-action">รอผลการตรวจสักครู่</p>
     <p id="checked-at" class="hint">ตรวจล่าสุด: ยังไม่ได้ตรวจ</p>
+  </section>
+  <section id="batch-console" aria-labelledby="batch-title" hidden>
+    <div id="batch-header">
+      <h2 id="batch-title">คิวงานภาพ</h2>
+      <span id="batch-badge" data-state="stopped">หยุดอยู่</span>
+    </div>
+    <div id="batch-bar-wrap"><div id="batch-bar"></div></div>
+    <p id="batch-counts"></p>
+    <p id="batch-stop-reason" hidden></p>
+    <div id="batch-actions">
+      <button id="batch-resume" type="button" hidden>รันต่อที่เหลือ</button>
+      <button id="batch-stop" type="button" hidden>พักคิวชั่วคราว</button>
+    </div>
   </section>
   <section id="latest-job" aria-labelledby="latest-job-title" role="status" aria-live="polite" hidden>
     <h2 id="latest-job-title">งานล่าสุด</h2>

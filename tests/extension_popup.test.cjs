@@ -10,21 +10,23 @@ const ids = [
   'notice', 'version-value', 'connection-title', 'connection-detail', 'next-action', 'checked-at', 'identity',
   'pair-form', 'token-row', 'token', 'pair-hint', 'refresh', 'advanced', 'collect', 'disconnect',
   'latest-job', 'last-job', 'last-job-details', 'last-job-diagnostic', 'relink', 'reload',
-  'confirm-account', 'pair'
+  'confirm-account', 'pair',
+  'batch-console', 'batch-title', 'batch-badge', 'batch-bar', 'batch-counts', 'batch-stop-reason',
+  'batch-resume', 'batch-stop', 'open-console'
 ];
 
 function harness(initialStatus, {statusError = null, reloadStatusError = null, tabId = 7,
   manifestVersion = '0.1.14', manifestError = null} = {}) {
   const elements = Object.fromEntries(ids.map(id => [id, {
     id, textContent: '', hidden: true, disabled: false, required: false, value: '', checked: false,
-    focus() {}
+    dataset: {}, style: {}, focus() {}
   }]));
   elements['confirm-account'].required = true;
   const body = {dataset: {state: 'checking'}};
   const messages = [];
   let reloads = 0;
   let changedListener;
-  const buttons = ['pair', 'refresh', 'relink', 'collect', 'disconnect', 'reload'].map(id => elements[id]);
+  const buttons = ['pair', 'refresh', 'relink', 'collect', 'disconnect', 'reload', 'batch-resume', 'batch-stop', 'open-console'].map(id => elements[id]);
   const document = {
     body,
     querySelector(selector) { return elements[selector.slice(1)]; },
@@ -324,4 +326,20 @@ test('cleared failed uploads are not labeled as a generated image', async () => 
   await settle();
   assert.match(h.elements['last-job'].textContent, /นำไฟล์แนบ.*หยุดก่อนส่ง.*ไม่ได้เจนภาพ/);
   assert.doesNotMatch(h.elements['last-job'].textContent, /ภาพ.*บันทึก/);
+});
+
+test('batch console shows stopped batch and triggers batch-resume on click', async () => {
+  const h = harness({configured: true, account: 'second', tabId: 7,
+    connection: {state: 'ready'}, active: null, lastJob: null,
+    batch: {batch_id: 'batch-cont-2', state: 'stopped', total: 65, saved: 29, reserved: 1, untouched: 35,
+      stop_reason: 'queue halted; inspect original job', can_resume: true}});
+  await settle();
+  assert.equal(h.elements['batch-console'].hidden, false);
+  assert.equal(h.elements['batch-badge'].textContent, 'หยุดอยู่');
+  assert.match(h.elements['batch-counts'].textContent, /29 \/ 65/);
+  assert.equal(h.elements['batch-resume'].hidden, false);
+  assert.equal(h.elements['batch-stop'].hidden, true);
+  h.elements['batch-resume'].onclick();
+  await settle();
+  assert.ok(h.messages.some(m => m.type === 'batch-resume' && m.batchId === 'batch-cont-2'));
 });

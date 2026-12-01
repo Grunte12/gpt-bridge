@@ -8,7 +8,10 @@
   let preparationTarget = null;
   let uploadBinding = null;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const stallRecheckMs = 150000; // About three normal generations (45-53 s observed).
+  const stallRecheckMs = 75000;
+  const idleStallRecheckMs = 10000;
+  const unseenBusyStallMs = 45000;
+  const gallerySelector = '[data-testid="generated-image-gallery"], [role="group"][aria-label="Generated images"], [role="region"][aria-label="Generated images"]';
   const visible = el => !!el && el.getClientRects().length > 0;
   const normalizedText = text => text.replace(/\s+/g, " ").trim();
   const imageChipSelector = '[data-inline-selection-pill][data-system-hint-type="picture_v2"], [data-prompt-link-href="chatgpt-system-hint://picture_v2"]';
@@ -44,10 +47,12 @@
   // The generated image can render in a gallery before the "ChatGPT said:" heading, outside its next sibling (seen live).
   // Fall back to gallery images after the last "You said:" heading: uploads are not in a gallery, earlier turns come before.
   function galleryImagesAfterUserHeading() {
-    if (!turnHeadings("ChatGPT said:").length) return [];
     const user = turnHeadings("You said:").at(-1);
-    return displayedImages(conversation()).filter(img => img.closest('[data-testid="generated-image-gallery"]') &&
-      (!user || !!(user.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING)));
+    if (!user) return [];
+    const matches = root => displayedImages(root).filter(img => img.closest(gallerySelector) &&
+      !!(user.compareDocumentPosition(img) & Node.DOCUMENT_POSITION_FOLLOWING));
+    const inConversation = matches(conversation());
+    return inConversation.length ? inConversation : matches(document);
   }
   const outputImages = () => {
     const direct = displayedImages(assistantBody());
@@ -67,7 +72,7 @@
   function generatedVariantCount() {
     const user = turnHeadings("You said:").at(-1);
     const controls = new Set();
-    for (const gallery of document.querySelectorAll('[data-testid="generated-image-gallery"], [role="group"][aria-label="Generated images"], [role="region"][aria-label="Generated images"]')) {
+    for (const gallery of document.querySelectorAll(gallerySelector)) {
       if (!visible(gallery)) continue;
       for (const control of gallery.querySelectorAll('button[aria-label^="Show generated image "], input[type="checkbox"], [role="checkbox"]')) {
         if ((visible(control) || visible(control.closest("label"))) &&
@@ -425,8 +430,8 @@
       String(receipt.error).slice(0, 240));
   }
   function preparationMatches(target) {
-    return target && location.pathname === target.path &&
-      (target.deleted ? !hasTurns() : unchangedResult(target));
+    return target && (target.preserveAfterCleanup || (location.pathname === target.path &&
+      (target.deleted ? !hasTurns() : unchangedResult(target))));
   }
   async function prepare(job, savedTarget = null) {
     if (job?.expected_model !== "Create image") throw new Error("Native image mode is Create image");
@@ -493,7 +498,7 @@
   function unchangedResult(target) {
     const users = turnHeadings("You said:");
     const binding = originalPromptBinding(target.job);
-    return users.length === 1 && turnHeadings("ChatGPT said:").length === 1 &&
+    return users.length === 1 && turnHeadings("ChatGPT said:").length <= 1 &&
       (binding.root_match || binding.exact_matching_descendant_count > 0) &&
       JSON.stringify(outputImages().map(img => img.currentSrc || img.src)) === target.signature;
   }
@@ -543,22 +548,30 @@
   async function deleteSavedChat(message) {
     const target = cleanupTarget;
     if (!target || message.jobId !== target.jobId || message.chatPath !== target.path ||
-        location.origin !== "https://chatgpt.com" || location.pathname !== target.path ||
-        !/^\/c\/[a-f0-9-]{36}$/.test(target.path))
+        location.origin !== "https://chatgpt.com" || !/^\/c\/[a-f0-9-]{36}$/.test(target.path))
       throw new Error("Only this worker's saved image chat can be deleted");
-    idleEditor();
-    if (!unchangedResult(target) || !savedOutputsComplete(target))
-      throw new Error("Chat changed after generation; nothing was deleted");
-    const more = currentChatMenu();
-    if (!more) throw new Error("Native chat menu unavailable; saved image is safe");
-    const remove = await openDeleteMenu(more, () => {
+    const verifyBeforeDelete = () => {
+      if (location.pathname !== target.path || !unchangedResult(target) || !savedOutputsComplete(target)) {
+        target.preserveAfterCleanup = true;
+        throw new Error("Chat changed after generation; nothing was deleted");
+      }
       idleEditor();
-      if (location.pathname !== target.path || !unchangedResult(target) || !savedOutputsComplete(target))
-        throw new Error("Chat changed; nothing was deleted");
-    });
-    idleEditor();
-    if (location.pathname !== target.path || !unchangedResult(target) || !savedOutputsComplete(target))
-      throw new Error("Chat changed; nothing was deleted");
+    };
+    verifyBeforeDelete();
+    const preserveBeforeDelete = error => {
+      target.preserveAfterCleanup = true;
+      return {error, safeToPreserve: true};
+    };
+    const more = currentChatMenu();
+    if (!more) return preserveBeforeDelete("Native chat menu unavailable; saved image is safe");
+    let remove;
+    try {
+      remove = await openDeleteMenu(more, verifyBeforeDelete);
+    } catch (error) {
+      if (error.message !== "Native Delete control unavailable. Nothing was submitted.") throw error;
+      return preserveBeforeDelete(error.message);
+    }
+    verifyBeforeDelete();
     cleanupTarget = null; // Open confirmation once, only after the local file receipt.
     remove.click();
     const dialog = await waitFor(() => [...document.querySelectorAll('[role="dialog"]')].find(el =>
@@ -592,7 +605,7 @@
         if (confirmed && clickedAt && Date.now() - clickedAt >= 20000)
           throw new Error("Deletion did not leave this chat; saved image is safe, do not repeat automatically");
         if (!confirmed && !visible(dialog)) throw new Error("Deletion was not confirmed; inspect this chat before any further cleanup");
-        if (!confirmed && Date.now() - checkedConfirmation >= 2500) {
+        if (!confirmed && Date.now() - checkedConfirmation >= 500) {
           checkedConfirmation = Date.now();
           const approval = await chrome.runtime.sendMessage({type: "image-delete-confirmation", jobId: message.jobId});
           if (approval?.error) throw new Error("Deletion approval unavailable; inspect this chat, do not repeat automatically");
@@ -734,24 +747,36 @@
       let previous = "", stable = 0;
       let remoteStarted = collectOnly;
       let remoteAt = Date.now(), stallReported = false;
+      let sawBusy = false, idleSince = 0;
       while (Date.now() < deadline) {
-        await sleep(2500);
+        await sleep(750);
         if (verificationRequired()) throw new Error("Owner action required: complete verification and inspect ChatGPT before any new request.");
+        const isBusy = busy();
         const livePath = /^\/c\/[a-f0-9-]{36}$/.test(location.pathname) ? location.pathname : "";
-        if (!remoteStarted && livePath && (busy() || hasTurns() || assistants().length || outputImages().length)) {
+        if (!remoteStarted && livePath && (isBusy || hasTurns() || assistants().length || outputImages().length)) {
           await reportPhase(job, "remote_started", livePath);
           remoteStarted = true;
           remoteAt = Date.now();
           deadline = Date.now() + timeoutSeconds * 1000; // Server measures from the remote-start receipt.
         }
         const images = outputImages();
-        if (!images.length || busy()) {
+        if (!images.length || isBusy) {
           stable = 0;
+          if (isBusy) {
+            sawBusy = true;
+            idleSince = 0;
+          } else if (remoteStarted && !images.length && !idleSince) {
+            idleSince = Date.now();
+          }
           if (!images.length && remoteStarted) {
             nudgeOutput();
             // Far past a normal generation with no image in this tab: ask the worker for one fresh, visible
             // look at this exact chat. The worker then watches the reloaded page; this loop ends with the reload.
-            if (!collectOnly && !stallReported && livePath && Date.now() - remoteAt >= stallRecheckMs) {
+            const now = Date.now();
+            const shouldStallRecheck = (sawBusy && !isBusy && idleSince && now - idleSince >= idleStallRecheckMs) ||
+              (!sawBusy && !isBusy && now - remoteAt >= unseenBusyStallMs) ||
+              (now - remoteAt >= stallRecheckMs);
+            if (!collectOnly && !stallReported && livePath && shouldStallRecheck) {
               stallReported = true;
               const stalled = await chrome.runtime.sendMessage({type: "image-stall", jobId: job.job_id,
                 chatPath: livePath, deadline, hidden: pageHidden()}).catch(() => null);
@@ -834,8 +859,11 @@
     }
     if (message.type === "image-prepare") {
       const afterSave = message.afterSavedJobId !== undefined;
+      const preserveAfterCleanupFailure = message.preserveAfterCleanupFailure === true;
       if (afterSave && (!preparationTarget || message.afterSavedJobId !== preparationTarget.jobId ||
-          !preparationMatches(preparationTarget))) {
+          (preserveAfterCleanupFailure
+            ? !preparationTarget.preserveAfterCleanup
+            : !preparationMatches(preparationTarget)))) {
         reply({error: "Saved job chat changed; preparation skipped to preserve other work"}); return;
       }
       if (running && !afterSave) { reply({error: "Content worker already running"}); return; }

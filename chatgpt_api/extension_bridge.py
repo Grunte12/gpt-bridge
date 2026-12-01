@@ -91,7 +91,7 @@ def short_outputs(raw: dict) -> list | None:
     return [{key: item.get(key) for key in fields} for item in outputs]
 PORT = 18767
 # A diagnostic-only reload must not unlock another collection attempt.
-OUTPUT_BINDING_REVISIONS = {"0.1.20": 0, "0.1.21": 1, "0.1.22": 1, "0.1.23": 2, "0.1.24": 2, "0.1.25": 2, "0.1.26": 2, "0.1.27": 2, "0.1.28": 2, "0.1.29": 2, "0.1.30": 2, "0.1.31": 2, "0.1.32": 2, "0.1.33": 2, "0.1.34": 2, "0.1.35": 2, "0.1.36": 2, "0.1.37": 2, "0.1.38": 2, "0.1.39": 2, "0.1.45": 2, "0.1.46": 2}
+OUTPUT_BINDING_REVISIONS = {"0.1.20": 0, "0.1.21": 1, "0.1.22": 1, "0.1.23": 2, "0.1.24": 2, "0.1.25": 2, "0.1.26": 2, "0.1.27": 2, "0.1.28": 2, "0.1.29": 2, "0.1.30": 2, "0.1.31": 2, "0.1.32": 2, "0.1.33": 2, "0.1.34": 2, "0.1.35": 2, "0.1.36": 2, "0.1.37": 2, "0.1.38": 2, "0.1.39": 2, "0.1.45": 2, "0.1.46": 2, "0.1.47": 2, "0.1.48": 2, "0.1.49": 2, "0.1.50": 2, "0.1.51": 2, "0.1.52": 2}
 TAB_RECOVERY = {"none", "rebound", "unmatched"}
 TIMEOUT_REASONS = {"", "no_image_returned", "still_generating", "page_hidden_unverified"}
 
@@ -258,6 +258,10 @@ class ExtensionClient:
     def batch_status(self, batch_id: str) -> dict:
         return self.call("batch-status", {"batch_id": batch_id})
 
+    def batch_reconcile(self, batch_id: str, scenario_id: str, job_id: str, sha256: str) -> dict:
+        return self.call("batch-reconcile", {"batch_id": batch_id, "scenario_id": scenario_id,
+                                             "job_id": job_id, "sha256": sha256})
+
     def enqueue(self, request_id: str, prompt: str, images=None, mode: str = "create", cleanup: str | None = None) -> dict:
         return self.call("enqueue", {"request_id": request_id, "prompt": prompt, "mode": mode,
                                     "images": [item.model_dump() if isinstance(item, LocalImageInput) else item
@@ -305,7 +309,8 @@ class ExtensionQueue:
             if record.get("job_id") != path.parent.name or not re.fullmatch(r"[a-f0-9]{32}", path.parent.name):
                 continue
             self.jobs[path.parent.name] = record
-            if (record.get("request_id") and record.get("state") in {"queued", "waiting_for_batch"}
+            if ((record.get("request_id") or (record.get("batch_id") and record.get("state") == "queued"))
+                    and record.get("state") in {"queued", "waiting_for_batch"}
                     and record.get("phase") == "prepared" and not record.get("delivered")):
                 continue  # Accepted, never-delivered requests retain their pinned payload across restart.
             if record.get("state") not in TERMINAL:
@@ -474,7 +479,10 @@ class ExtensionQueue:
         with self.lock:
             if automatic and self.client and self.client["client_id"] != client_id:
                 raise ValueError("another Chrome profile owns this worker; keep its pairing or explicitly reconnect")
-            resumable = lambda job: (job.get("request_id") and job.get("state") in {"queued", "waiting_for_batch"}
+            resumable = lambda job: ((job.get("request_id") or (
+                                     job.get("batch_id") and job.get("state") == "queued" and self._batch and
+                                     self._batch.batches.get(job["batch_id"], {}).get("state") == "running"))
+                                     and job.get("state") in {"queued", "waiting_for_batch"}
                                      and job.get("phase") == "prepared" and not job.get("delivered")
                                      and job.get("client_id") == client_id)
             if automatic and (self.halted_job or any(job_occupies_tab(job) and not resumable(job) for job in self.jobs.values())):
@@ -632,12 +640,17 @@ class ExtensionQueue:
                 else:
                     self.pair(client_id, account, visible_model, input_protocol, tab_id)
             else:
+                previous_seen = self.client["seen"]
                 self._client(client_id)
                 if self.client.get("tab_id") is not None and tab_id != self.client["tab_id"]:
                     if any(job_holds_tab(job) for job in self.jobs.values()):
                         raise ValueError("paired tab identity changed during work; inspect the original job, never replay")
+                    if content_receiver in {"tab_missing", "wrong_origin", "unavailable", "invalid_reply"}:
+                        # A receiver that cannot see its tab has not authenticated a new tab.
+                        self.client["seen"] = previous_seen
+                        return self.status()
                     self.client["tab_id"] = tab_id  # Worker already proved the persistent client marker on this tab.
-            self.client.update(visible_model=visible_model, tab_ready=tab_ready, input_protocol=input_protocol,
+            self.client.update(heartbeat_received=True, visible_model=visible_model, tab_ready=tab_ready, input_protocol=input_protocol,
                                tab_idle=tab_idle, tab_error=tab_error, worker_version=worker_version,
                                content_receiver=content_receiver, receiver_error=receiver_error,
                                tab_recovery=tab_recovery, chatgpt_tabs=chatgpt_tabs,
@@ -651,7 +664,11 @@ class ExtensionQueue:
             # Delivered once. A heartbeat sent while a result is being saved reports "unreported" and its reply is ignored.
             if reply["next_action"] == "reload_extension" and content_receiver != "unreported":
                 self.reload_requested = False
-            return reply
+            from .extension_batch import can_auto_prepare_tab
+            should_wake_batch = self._batch is not None and can_auto_prepare_tab(tab_ready, tab_idle, tab_error)
+        if should_wake_batch:
+            self._batch.wake()
+        return reply
 
     def request_reload(self) -> dict:
         """Ask the worker to reload the extension at its next idle heartbeat. Never touches jobs."""
@@ -849,6 +866,29 @@ class ExtensionQueue:
                 self._batch = BatchFeeder(self)
             return self._batch.status(batch_id)
 
+    def batch_reconcile(self, batch_id: str, scenario_id: str, job_id: str, sha256: str) -> dict:
+        with self.lock:
+            if self._batch is None:
+                from .extension_batch import BatchFeeder
+                self._batch = BatchFeeder(self)
+            return self._batch.reconcile(batch_id, scenario_id, job_id, sha256)
+
+    def batch_stop(self, client_id: str, batch_id: str) -> dict:
+        with self.lock:
+            self._client(client_id)
+            if self._batch is None:
+                from .extension_batch import BatchFeeder
+                self._batch = BatchFeeder(self)
+        return self._batch.stop_batch(batch_id)
+
+    def batch_resume(self, client_id: str, batch_id: str) -> dict:
+        with self.lock:
+            self._client(client_id)
+            if self._batch is None:
+                from .extension_batch import BatchFeeder
+                self._batch = BatchFeeder(self)
+        return self._batch.resume_untouched(batch_id)
+
     def phase(self, client_id: str, job_id: str, phase: str, tab_id: int,
               chat_path: str = "") -> dict:
         """Persist browser evidence before the next irreversible lifecycle step."""
@@ -887,6 +927,19 @@ class ExtensionQueue:
             return self.status(job_id)
 
     def claim(self, client_id: str) -> dict:
+        from .extension_batch import can_auto_prepare_tab
+        with self.lock:
+            self._client(client_id)
+            should_tick_batch = (
+                self._batch is not None and not self.halted_job and
+                not any(job_holds_tab(job) for job in self.jobs.values()) and
+                can_auto_prepare_tab(bool(self.client.get("tab_ready")), self.client.get("tab_idle"), self.client.get("tab_error", ""))
+            )
+        if should_tick_batch:
+            try:
+                self._batch.tick_running()
+            except Exception:
+                pass
         with self.lock:
             self._client(client_id)
             if any(job_holds_tab(job) for job in self.jobs.values()) or self.halted_job:
@@ -901,6 +954,9 @@ class ExtensionQueue:
                     job.update(state="queued", client_id=client_id)
                     self._save(job)
                 if job["state"] == "queued" and job["client_id"] == client_id:
+                    if (self._batch and job.get("batch_id") in self._batch.waiting_for_heartbeat
+                            and not self.client.get("heartbeat_received")):
+                        return {}  # Pairing alone cannot resume rebooted work; require a fresh tab report.
                     if job.get("batch_id") and (self._batch is None or self._batch.batches.get(job["batch_id"], {}).get("state") != "running"):
                         if job.get("phase") == "prepared" and job.get("delivered", False) is False:
                             job.update(state="interrupted", error="Stopped batch canceled before delivery.")
@@ -1080,11 +1136,16 @@ class ExtensionQueue:
             self._save(job)
             if cleanup_pending and job.get("batch_id") and job.get("state") == "complete":
                 record = self._batch.batches.get(job["batch_id"]) if self._batch else None
-                running = next((p for p in record["progress"] if p.get("job_id") == job_id and p["state"] == "reserved"), None) if record and record["state"] == "running" else None
+                running = next((p for p in record["progress"] if p.get("job_id") == job_id and p["state"] == "reserved"), None) if record else None
                 try:
                     if not running:
                         raise ValueError("batch reservation unavailable")
-                    self._batch.save_result(record, running, job)
+                    if record["state"] == "stopped":
+                        self._batch.reconcile(record["batch_id"], running["scenario_id"], job_id, job["sha256"])
+                    elif record["state"] == "running":
+                        self._batch.save_result(record, running, job)
+                    else:
+                        raise ValueError("batch reservation is not recoverable")
                 except (OSError, ValueError):
                     job.update(cleanup_status="failed", cleanup_error="Batch output copy unverified; chat preserved.")
                     self._save(job)
@@ -1203,7 +1264,7 @@ class ExtensionQueue:
 
     def cleanup(self, client_id: str, job_id: str, cleanup_status: str, error: str = "") -> dict:
         """Record native deletion confirmation/outcome without changing a saved image."""
-        if cleanup_status not in {"confirmation_required", "deleted", "failed"} or not isinstance(error, str):
+        if cleanup_status not in {"confirmation_required", "deleted", "failed", "preserved"} or not isinstance(error, str):
             raise ValueError("invalid cleanup outcome")
         with self.lock:
             self._client(client_id)
@@ -1214,13 +1275,20 @@ class ExtensionQueue:
                 raise ValueError("deletion confirmation is already pending")
             if cleanup_status == "deleted" and job["cleanup_status"] != "confirmation_required":
                 raise ValueError("deletion must follow the native confirmation step")
+            if cleanup_status == "preserved" and job.get("auto_delete_saved_chat") is not True:
+                raise ValueError("only an automatic-cleanup job can be preserved after deletion refusal")
             job.update(cleanup_status=cleanup_status)
+            if cleanup_status == "preserved":
+                job.pop("cleanup_confirmation", None)
             if cleanup_status == "confirmation_required" and job.get("auto_delete_saved_chat") is True:
                 job["cleanup_confirmation"] = "requested"
-            if cleanup_status == "failed":
+            if cleanup_status in {"failed", "preserved"}:
                 job["cleanup_error"] = error[:500]
             self._save(job)
-            return self.status(job_id)
+            result = self.status(job_id)
+        if self._batch is not None:
+            self._batch.wake()
+        return result
 
     def _queue_position(self, job: dict) -> int | None:
         """1 = next to run; counts the running job as a place ahead. None once the job has started."""
@@ -1333,6 +1401,7 @@ class ExtensionQueue:
                                      for s in ("saved", "reserved", "untouched")}} if active else None)
                 return {"account_source": "chrome_login", "paired": bool(self.client),
                         "active_batch": batch_summary,
+                        "latest_batch": self._batch.latest_summary() if self._batch else None,
                         "admission": "waiting_for_batch" if active else "fifo",
                         "cleanup_policy": "automatic_saved_chats" if self.auto_delete_saved_chats else "per_job_confirmation",
                         "account_binding": "uses the login in the paired Chrome tab",
@@ -1622,6 +1691,10 @@ def make_handler(queue: ExtensionQueue, token: str, port: int):
                     result = queue.cleanup(**data)
                 elif self.path == "/cleanup-confirmation":
                     result = queue.claim_delete_confirmation(**data)
+                elif self.path == "/batch-stop":
+                    result = queue.batch_stop(**data)
+                elif self.path == "/batch-resume":
+                    result = queue.batch_resume(**data)
                 elif self.path == "/state":
                     result = queue.client_status(data["client_id"], data["job_id"])
                 elif self.path == "/agent/status":
@@ -1638,6 +1711,8 @@ def make_handler(queue: ExtensionQueue, token: str, port: int):
                     result = queue.enqueue(**data)
                 elif self.path == "/agent/batch-status":
                     result = queue.batch_status(**data)
+                elif self.path == "/agent/batch-reconcile":
+                    result = queue.batch_reconcile(**data)
                 elif self.path == "/agent/confirm-delete":
                     result = queue.confirm_delete(**data)
                 elif self.path == "/agent/reload":
@@ -1906,6 +1981,11 @@ def create_mcp(queue):
     def batch_status(batch_id: str) -> dict:
         """Read the durable batch and per-item state without submitting."""
         return queue.batch_status(batch_id)
+
+    @server.tool()
+    def batch_reconcile(batch_id: str, scenario_id: str, job_id: str, sha256: str) -> dict:
+        """Reconcile an inspected stopped batch's exact completed job and verified image hash. Saves or verifies the same output, preserves failed chat cleanup, never sends or resumes untouched items. A fully verified single-item batch becomes complete."""
+        return queue.batch_reconcile(batch_id, scenario_id, job_id, sha256)
 
     @server.tool()
     def enqueue(request_id: Annotated[str, Field(description="Stable ID for this image. Use the supplied order or ticket reference verbatim; never append a suffix or generate a new ID for a retry. Allowed: 1–100 ASCII letters, digits, hyphens, underscores.")], prompt: str, images: list[LocalImageInput] | None = None,

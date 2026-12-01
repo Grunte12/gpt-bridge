@@ -20,7 +20,7 @@ def test_real_mcp_stdio_and_file_guard(tmp_path):
                 init = await session.initialize()
                 assert "enqueue" in init.instructions
                 tools = await session.list_tools()
-                assert {t.name for t in tools.tools} == {"status","wait","job","batch_start","batch_status","enqueue","run","preflight","generate","edit","confirm_delete","resolve"}
+                assert {t.name for t in tools.tools} == {"status","wait","job","batch_start","batch_status","batch_reconcile","enqueue","run","preflight","generate","edit","confirm_delete","resolve"}
                 known = json.loads((tmp_path/"manifest.json").read_text())["known_job_id"]
                 assert known == "1"*32
                 receipt = await session.call_tool("job",{"job_id":known})

@@ -50,6 +50,28 @@ function render(status) {
     ? `ตรวจล่าสุด: ${checkedDate.toLocaleString()}`
     : "ตรวจล่าสุด: ยังไม่ได้ตรวจ";
   $("#identity").hidden = !status.configured;
+  const batch = status.batch;
+  if ($("#batch-console")) {
+    $("#batch-console").hidden = !batch;
+    if (batch) {
+      const stateLabels = {running: "กำลังรัน", stopped: "หยุดอยู่", complete: "เสร็จแล้ว"};
+      $("#batch-title").textContent = batch.batch_id || "คิวงานภาพ";
+      $("#batch-badge").textContent = stateLabels[batch.state] || batch.state;
+      $("#batch-badge").dataset.state = batch.state || "stopped";
+      const total = batch.total || 0;
+      const saved = batch.saved || 0;
+      const pct = total > 0 ? Math.round((saved / total) * 100) : 0;
+      if ($("#batch-bar")?.style) $("#batch-bar").style.width = `${pct}%`;
+      $("#batch-counts").textContent = `บันทึกแล้ว ${saved} / ${total} รูป · เหลือ ${batch.untouched || 0} รูป` +
+        (batch.reserved ? ` (ค้างตรวจ ${batch.reserved})` : "");
+      const reason = batch.state === "stopped" ? (batch.stop_reason || "") : "";
+      $("#batch-stop-reason").hidden = !reason;
+      $("#batch-stop-reason").textContent = reason ? `สาเหตุที่หยุด: ${reason}` : "";
+      $("#batch-resume").hidden = !(batch.state === "stopped" && batch.can_resume);
+      $("#batch-resume").textContent = `รันต่อที่เหลือ (${batch.untouched || 0} รูป)`;
+      $("#batch-stop").hidden = batch.state !== "running";
+    }
+  }
   const showPair = relinking || ["needs_pairing", "needs_relink", "needs_tab"].includes(state);
   $("#pair-form").hidden = !showPair;
   $("#token-row").hidden = true;
@@ -130,8 +152,34 @@ for (const [selector, type] of [["#disconnect", "disconnect"], ["#collect", "col
     await refresh();
   });
 }
+if ($("#batch-resume")) {
+  $("#batch-resume").onclick = () => void action(async () => {
+    const result = await chrome.runtime.sendMessage({type: "batch-resume", batchId: current.batch?.batch_id});
+    if (result?.error) throw new Error(result.error);
+    await refresh();
+  });
+}
+if ($("#batch-stop")) {
+  $("#batch-stop").onclick = () => void action(async () => {
+    const result = await chrome.runtime.sendMessage({type: "batch-stop", batchId: current.batch?.batch_id});
+    if (result?.error) throw new Error(result.error);
+    await refresh();
+  });
+}
+if ($("#open-console")) {
+  $("#open-console").onclick = () => {
+    if (chrome.tabs?.create && chrome.runtime?.getURL) {
+      void chrome.tabs.create({url: chrome.runtime.getURL("popup.html?tab=1")});
+    }
+  };
+}
+if (typeof location !== "undefined" && typeof URLSearchParams !== "undefined" &&
+    new URLSearchParams(location.search).get("tab") === "1") {
+  document.body.classList?.add("tab-mode");
+  if ($("#open-console")) $("#open-console").hidden = true;
+}
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && ["config", "connection", "active", "lastJob"].some(key => key in changes))
+  if (area === "local" && ["config", "connection", "active", "lastJob", "batch"].some(key => key in changes))
     void refresh(false).catch(() => {});
 });
 renderVersion();

@@ -1671,6 +1671,29 @@ def test_cleanup_requires_confirmation_before_delete_and_preserves_image(tmp_pat
         queue.cleanup(CLIENT_ID, job_id, "deleted")
 
 
+def test_automatic_cleanup_can_record_a_preserved_chat_without_losing_saved_output(tmp_path):
+    queue = ExtensionQueue(tmp_path / "queue", ACCOUNT, auto_delete_saved_chats=True)
+    queue.pair(CLIENT_ID, ACCOUNT, visible_model="Create image", tab_id=7)
+    submitted = queue.submit("A saved image for cleanup testing.", "Create image")
+    queue.claim(CLIENT_ID)
+    chat = "/c/123e4567-e89b-12d3-a456-426614174000"
+    queue.phase(CLIENT_ID, submitted["job_id"], "submit_attempted", 7)
+    queue.phase(CLIENT_ID, submitted["job_id"], "remote_started", 7, chat)
+    queue.phase(CLIENT_ID, submitted["job_id"], "result_captured", 7, chat)
+    image_base64, raw = _png_base64()
+    job_id = submitted["job_id"]
+    queue.result(CLIENT_ID, job_id, image_base64=image_base64, cleanup_pending=True, chat_path=chat)
+
+    preserved = queue.cleanup(CLIENT_ID, job_id, "preserved", "Chat changed after generation; nothing was deleted")
+
+    assert preserved["state"] == "complete"
+    assert preserved["cleanup_status"] == "preserved"
+    assert preserved["cleanup_error"] == "Chat changed after generation; nothing was deleted"
+    assert preserved["sha256"] == hashlib.sha256(raw).hexdigest()
+    with pytest.raises(ValueError, match="cleanup is not pending"):
+        queue.cleanup(CLIENT_ID, job_id, "preserved", "again")
+
+
 @pytest.mark.parametrize("initial_cleanup", ["pending", "confirmation_required"])
 def test_failed_cleanup_persists_error_and_complete_image_across_restart(tmp_path, initial_cleanup):
     root = tmp_path / "queue"
@@ -2722,6 +2745,25 @@ def test_persistent_tab_owner_may_rebind_only_while_idle(tmp_path):
     assert queue.status(submitted["job_id"])["browser_tab_id"] == 8
     with pytest.raises(ValueError, match="tab identity changed during work"):
         queue.heartbeat(CLIENT_ID, ACCOUNT, tab_ready=True, input_protocol=4, tab_id=9)
+
+
+def test_missing_heartbeat_from_other_tab_cannot_replace_binding(tmp_path):
+    queue = ExtensionQueue(tmp_path / "queue", ACCOUNT)
+    queue.pair(CLIENT_ID, ACCOUNT, tab_id=7)
+    queue.heartbeat(CLIENT_ID, ACCOUNT, tab_ready=True, tab_id=7, content_receiver="available")
+    seen = queue.client["seen"]
+    receipt = queue.heartbeat(CLIENT_ID, ACCOUNT, tab_ready=False, tab_id=8,
+                              tab_error="Native tab inspection failed: tab_missing",
+                              content_receiver="tab_missing", receiver_error="tab_missing")
+    assert receipt["browser_binding"]["paired_tab_id"] == 7
+    assert receipt["tab_ready"] is True
+    assert queue.client["seen"] == seen
+    receipt = queue.heartbeat(CLIENT_ID, ACCOUNT, tab_ready=False, tab_id=7,
+                              tab_error="Native tab inspection failed: tab_missing",
+                              content_receiver="tab_missing", receiver_error="tab_missing")
+    assert receipt["tab_ready"] is False
+    receipt = queue.heartbeat(CLIENT_ID, ACCOUNT, tab_ready=True, tab_id=8, content_receiver="available")
+    assert receipt["browser_binding"]["paired_tab_id"] == 8
 
 
 def test_mcp_preflight_and_job_are_readable_no_send_receipts(tmp_path):
